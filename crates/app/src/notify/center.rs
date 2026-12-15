@@ -845,7 +845,14 @@ impl NotificationCenter {
     }
 }
 
+// eigen wijziging (sjkanon): met een meldingendienst (Noctalia op Hyprland) geen eigen kaartjes voor gesprekken en
+// vergaderingen; die komen al als melding met Opnemen/Weigeren/Deelnemen (sync_desktop), het kaartje kwam er dubbel bij
+const CALL_CARDS_WITH_DESKTOP: bool = false;
+
 fn call_cards_while_desktop_connected(toasts: &[(CallToast, f32)]) -> Vec<(CallToast, f32)> {
+    if !CALL_CARDS_WITH_DESKTOP {
+        return Vec::new();
+    }
     toasts
         .iter()
         .copied()
@@ -2382,7 +2389,13 @@ mod tests {
 
     #[test]
     fn call_cards_while_desktop_connected_keep_rings_and_meetings() {
-        use super::{CallToast, call_cards_while_desktop_connected};
+        use super::{CALL_CARDS_WITH_DESKTOP, CallToast, call_cards_while_desktop_connected};
+
+        // eigen wijziging (sjkanon): kaartjes staan uit zolang er een meldingendienst is
+        if !CALL_CARDS_WITH_DESKTOP {
+            assert!(call_cards_while_desktop_connected(&[(CallToast::Ring(7), 140.)]).is_empty());
+            return;
+        }
 
         let toasts = vec![
             (CallToast::Ring(7), 140.),
