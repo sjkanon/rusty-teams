@@ -32,6 +32,8 @@ chrono.workspace = true
 directories.workspace = true
 gpui-kit.workspace = true
 regex.workspace = true
+# eigen wijziging (sjkanon): release-check van de fork (eigen_tags.rs)
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 reqwest_client.workspace = true
 graph.workspace = true
 libloading = "0.8"

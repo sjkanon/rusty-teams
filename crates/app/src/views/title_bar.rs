@@ -281,6 +281,7 @@ impl RenderOnce for TitleBarRow {
                         .child(app_base::APP_NAME),
                 )
             })
+            .child(super::eigen_tags::version_pill()) // eigen wijziging (sjkanon)
             .children(self.account.map(account_pill))
             .children(self.mode_label.map(mode_pill));
         let trailing = h_flex()
