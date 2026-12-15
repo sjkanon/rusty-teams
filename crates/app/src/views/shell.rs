@@ -256,6 +256,7 @@ pub struct AppShell {
     /// The restored tab is on screen, but the user has not seen it yet.
     restored_tab_unseen: bool,
     update: UpdateStatus,
+    eigen_update: super::eigen_tags::EigenUpdate, // eigen wijziging (sjkanon)
     splash: Splash,
     /// Cold-start email prompt (ADR 0031); `Some` only while [`Mode::needs_email_prompt`] holds.
     email_prompt: Option<Entity<ColdStartEmailPrompt>>,
@@ -574,6 +575,7 @@ impl AppShell {
             starting_hidden: false,
             restored_tab_unseen: false,
             update: UpdateStatus::UpToDate,
+            eigen_update: Default::default(),
             splash: Splash::default(),
             email_prompt,
             toasts: NoticeToasts::default(),
@@ -657,6 +659,28 @@ impl AppShell {
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        // eigen wijziging (sjkanon): update-tag van de eigen build bijhouden
+        super::eigen_tags::remember_start();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let update = cx
+                    .background_spawn(async { super::eigen_tags::check() })
+                    .await;
+                let changed = this.update(cx, |this, cx| {
+                    if this.eigen_update != update {
+                        this.eigen_update = update;
+                        cx.notify();
+                    }
+                });
+                if changed.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(super::eigen_tags::POLL_INTERVAL)
+                    .await;
             }
         })
         .detach();
@@ -1471,6 +1495,9 @@ impl Render for AppShell {
                     &self.update,
                     cx.listener(|this, _, _, cx| this.restart_into_update(cx)),
                 ),
+                // eigen wijziging (sjkanon): tenant en update vóór het menu
+                super::eigen_tags::tenant_name(&state.orgs).map(super::eigen_tags::tenant_pill),
+                super::eigen_tags::update_pill(&self.eigen_update),
                 Some(settings_more_button(&self.state)),
                 own_status_button(&self.state, state),
             ]
