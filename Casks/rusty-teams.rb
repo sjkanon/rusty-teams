@@ -1,6 +1,6 @@
 cask "rusty-teams" do
   version "0.11.0"
-  sha256 "eb540429b49998d3e167d1a796e9c6061156cd6ae8b788b3f99a6e0cc3f07dbc"
+  sha256 "09d5eaccf39436831c53a9a3b47f26c40285658075e9fddc3a4bc3bf2867616c"
 
   url "https://github.com/danieldaeschle/rusty-teams/releases/download/v#{version}/rusty-teams-#{version}-macos-arm64.zip"
   name "Rusty Teams"
