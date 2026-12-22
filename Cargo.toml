@@ -30,8 +30,11 @@ uuid = { version = "1", default-features = false, features = ["v4"] }
 
 app-base = { path = "crates/app-base" }
 app-call-model = { path = "crates/app-call-model" }
+app-cards = { path = "crates/app-cards" }
 app-state = { path = "crates/app-state" }
 app-ui-kit = { path = "crates/app-ui-kit" }
+app-viewers = { path = "crates/app-viewers" }
+app-widgets = { path = "crates/app-widgets" }
 agents = { path = "crates/agents" }
 session = { path = "crates/session" }
 graph = { path = "crates/graph" }
@@ -56,6 +59,7 @@ webrtc-sys = { path = "vendor/webrtc-sys" }
 webrtc-sys-build = { path = "vendor/webrtc-sys-build" }
 libwebrtc = { path = "vendor/libwebrtc" }
 nokhwa = { path = "vendor/nokhwa" }
+nokhwa-core = { path = "vendor/nokhwa-core" }
 nokhwa-bindings-linux = { path = "vendor/nokhwa-bindings-linux" }
 nokhwa-bindings-macos = { path = "vendor/nokhwa-bindings-macos" }
 nokhwa-bindings-windows = { path = "vendor/nokhwa-bindings-windows" }
@@ -84,7 +88,16 @@ opt-level = 1
 [profile.release.package.app-call-model]
 opt-level = 1
 
+[profile.release.package.app-cards]
+opt-level = 1
+
 [profile.release.package.app-ui-kit]
+opt-level = 1
+
+[profile.release.package.app-viewers]
+opt-level = 1
+
+[profile.release.package.app-widgets]
 opt-level = 1
 
 [profile.release.package.app-state]
