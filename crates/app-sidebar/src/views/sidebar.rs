@@ -472,6 +472,9 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&state, |this, state, event: &AppEvent, cx| {
+            if let AppEvent::ChatRekeyed { old_id, new_id, .. } = event {
+                this.last_views.rekey_chat(old_id, new_id);
+            }
             if matches!(event, AppEvent::Sidebar | AppEvent::Directory)
                 && !state.read(cx).combined_chat_view()
             {
@@ -652,7 +655,7 @@ impl SidebarView {
         self.tab = tab;
         if changed {
             if tab != SidebarTab::Calendar {
-                self.state.update(cx, |state, _| state.close_calendar());
+                self.state.update(cx, |state, cx| state.close_calendar(cx));
             }
             self.restore_last_view(tab, cx);
             cx.emit(SidebarEvent::TabChanged);
@@ -1261,7 +1264,7 @@ impl SidebarView {
         let presence = item
             .presence_user
             .as_deref()
-            .map(|user_id| directory.presence_of(user_id));
+            .map(|user_id| directory.badge_presence_of(user_id));
         let avatar_size = if compact { 20. } else { AVATAR_SIZE };
         let avatar = spec_avatar(directory, &item.avatar, avatar_size, ring);
         let avatar = match presence {

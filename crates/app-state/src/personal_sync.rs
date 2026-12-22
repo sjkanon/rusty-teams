@@ -484,7 +484,26 @@ async fn sync_once(
     )
     .await;
 
-    let chats = merge_chats(csa_chats, chatsvc_chats);
+    let mut chats = merge_chats(csa_chats, chatsvc_chats);
+    let hidden_until = collect_hidden_until(updates.as_ref(), &conversations);
+    let mut hidden_ids = Vec::new();
+    chats.retain(|chat| {
+        let is_hidden = hidden_until.get(&chat.id).is_some_and(|&until_ms| {
+            chat.last_message_at
+                .is_none_or(|last| last.timestamp_millis() <= until_ms)
+        });
+        if is_hidden {
+            hidden_ids.push(chat.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let removed_hidden = if hidden_ids.is_empty() {
+        0
+    } else {
+        store.remove_chats(&hidden_ids).unwrap_or(0)
+    };
     if cache
         .read_up_to_since
         .is_none_or(|since| since.elapsed() >= REREAD_INTERVAL)
@@ -519,7 +538,7 @@ async fn sync_once(
     if !changed_chats.is_empty() {
         let _ = store.upsert_chats(&changed_chats);
     }
-    if !changed_chats.is_empty() || folders_changed {
+    if !changed_chats.is_empty() || folders_changed || removed_hidden > 0 {
         let _ = events.send(BackendEvent::Core(CoreEvent::SidebarChanged));
     }
 
@@ -551,8 +570,11 @@ async fn sync_once(
             .filter(|chat| read.contains(&chat.id))
             .map(|chat| (chat.id.clone(), last_message_of(chat))),
     );
-    // Names only arrive with messages, so a pass that fetched nothing has nothing to retitle.
-    if fetched > 0 && enrich_titles_from_messages(store, &my_user_id) {
+    // Names and previews come from stored messages. Run preview backfill on every pass where
+    // messages were fetched or when a chat still has a blank preview / deleted latest message.
+    let titles_changed = fetched > 0 && enrich_titles_from_messages(store, &my_user_id);
+    let previews_changed = backfill_missing_previews(store, &to_read);
+    if titles_changed || previews_changed {
         let _ = events.send(BackendEvent::Core(CoreEvent::SidebarChanged));
     }
     Ok(())
@@ -576,6 +598,51 @@ async fn fetch_all_conversations(
         next_url = page.next_url;
     }
     Ok(all)
+}
+
+fn timestamp_ms_field(value: &Value, key: &str) -> Option<i64> {
+    let field = value.get(key)?;
+    let ms = field
+        .as_i64()
+        .or_else(|| field.as_str().and_then(|text| text.trim().parse().ok()))?;
+    (ms > 0).then_some(ms)
+}
+
+fn hidden_until_from_chat(chat: &Value) -> Option<i64> {
+    let props = chat.get("properties");
+    [
+        timestamp_ms_field(chat, "historyHiddenTime"),
+        timestamp_ms_field(chat, "clearHistoryTime"),
+        props.and_then(|p| timestamp_ms_field(p, "historyHiddenTime")),
+        props.and_then(|p| timestamp_ms_field(p, "clearHistoryTime")),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+/// Collects `historyHiddenTime` / `clearHistoryTime` (epoch ms) from CSA updates and chatsvc
+/// conversations so hidden/cleared personal chats stay out of the list until a newer message
+/// arrives (matching `hidden_chats.rs` for work accounts).
+fn collect_hidden_until(updates: Option<&Value>, conversations: &[Value]) -> HashMap<String, i64> {
+    let mut hidden: HashMap<String, i64> = HashMap::new();
+    let csa_chats = updates
+        .and_then(|u| u.get("chats"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for chat in csa_chats.chain(conversations.iter()) {
+        let Some(id) = chat.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(until_ms) = hidden_until_from_chat(chat) {
+            hidden
+                .entry(id.to_owned())
+                .and_modify(|existing| *existing = (*existing).max(until_ms))
+                .or_insert(until_ms);
+        }
+    }
+    hidden
 }
 
 /// Turns the CSA `chats` array into store rows.
@@ -1242,6 +1309,83 @@ async fn fetch_changed_messages(
         read.insert(chat_id);
     }
     read
+}
+
+/// Backfills `last_message_preview` / `last_message_deleted` from the newest stored message
+/// for personal chats whose list row arrived with no preview (such as voice notes or deleted
+/// messages). Returns `true` when any chat row changed.
+fn backfill_missing_previews(store: &Store, pending: &HashSet<String>) -> bool {
+    let Ok(chats) = store.recent_chats(TRACKED_CHATS) else {
+        return false;
+    };
+    let mut updated = Vec::new();
+    for mut chat in chats.into_iter().filter(|chat| !pending.contains(&chat.id)) {
+        let Ok(messages) = store.messages(&chat.id, None, 1) else {
+            continue;
+        };
+        let Some(latest) = messages.first() else {
+            continue;
+        };
+        if let Some(chat_at) = chat.last_message_at
+            && latest.created_at < chat_at
+        {
+            continue;
+        }
+        if latest.deleted {
+            if !chat.last_message_deleted {
+                chat.last_message_deleted = true;
+                chat.last_message_preview = None;
+                chat.preview_at = Some(latest.created_at);
+                updated.push(chat);
+            }
+            continue;
+        }
+        if !chat.last_message_deleted
+            && chat
+                .last_message_preview
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            continue;
+        }
+        if chat.last_message_deleted
+            && chat
+                .last_message_at
+                .is_some_and(|chat_at| latest.created_at <= chat_at)
+        {
+            continue;
+        }
+        chat.last_message_deleted = false;
+        let preview = teams_core::preview_text(&latest.body_html)
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                let files = teams_core::files(latest);
+                if files
+                    .iter()
+                    .any(|file| file.kind == teams_core::FileKind::Image)
+                {
+                    Some(teams_core::IMAGE_PREVIEW.to_owned())
+                } else if !files.is_empty() {
+                    Some(teams_core::FILE_PREVIEW.to_owned())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                latest
+                    .attachments_json
+                    .contains("application/vnd.microsoft.card.audio")
+                    .then(|| teams_core::AUDIO_PREVIEW.to_owned())
+            });
+        if let Some(preview) = preview {
+            chat.last_message_preview = Some(preview);
+            chat.last_message_sender_id = latest.sender_id.clone();
+            chat.last_message_sender_name = latest.sender_name.clone();
+            chat.preview_at = Some(latest.created_at);
+            updated.push(chat);
+        }
+    }
+    !updated.is_empty() && store.upsert_chats(&updated).is_ok()
 }
 
 /// Keeps the delta token returned by CSA so the next pass asks only for changes.
@@ -2469,5 +2613,39 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(updated.title, "Ada Example (You)");
+    }
+
+    #[test]
+    fn collect_hidden_until_reads_history_hidden_and_clear_history_times() {
+        let updates = json!({
+            "chats": [
+                {
+                    "id": "19:hidden@thread.v2",
+                    "historyHiddenTime": "1700000005000"
+                },
+                {
+                    "id": "19:visible@thread.v2"
+                }
+            ]
+        });
+        let conversations = vec![
+            json!({
+                "id": "19:cleared@thread.v2",
+                "properties": {
+                    "clearHistoryTime": "1700000009000"
+                }
+            }),
+            json!({
+                "id": "19:hidden@thread.v2",
+                "properties": {
+                    "historyHiddenTime": 1_700_000_004_000_i64,
+                    "clearHistoryTime": 0
+                }
+            }),
+        ];
+        let hidden = collect_hidden_until(Some(&updates), &conversations);
+        assert_eq!(hidden.get("19:hidden@thread.v2"), Some(&1_700_000_005_000));
+        assert_eq!(hidden.get("19:cleared@thread.v2"), Some(&1_700_000_009_000));
+        assert!(!hidden.contains_key("19:visible@thread.v2"));
     }
 }
