@@ -145,6 +145,7 @@ pub(crate) struct Fake {
     pub(crate) chatsvc_posts: Mutex<Vec<(String, String, String, serde_json::Value)>>,
     pub(crate) folder_requests: Mutex<usize>,
     pub(crate) directory_users: Mutex<Vec<User>>,
+    pub(crate) roster_delay: std::time::Duration,
     pub(crate) denied_roster: bool,
     pub(crate) channel_roster: Mutex<Option<Vec<Member>>>,
     pub(crate) missing_mention_scopes: bool,
@@ -1517,6 +1518,9 @@ impl Remote for Handle {
 
     async fn channel_members(&self, team_id: &str, channel_id: &str) -> Result<Vec<Member>> {
         self.record(format!("roster {team_id} {channel_id}"));
+        if !self.roster_delay.is_zero() {
+            tokio::time::sleep(self.roster_delay).await;
+        }
         if self.missing_mention_scopes {
             return Err(graph::Error::Session(session::Error::LoginRequired(String::new())).into());
         }
@@ -1558,10 +1562,14 @@ impl Remote for Handle {
         if !configured.is_empty() {
             return Ok(configured);
         }
-        Ok(vec![
-            serde_json::from_value(json!({"id": "user-ada", "displayName": "Ada Example"}))
-                .unwrap(),
-        ])
+        let needle = query.trim().trim_start_matches('@').to_lowercase();
+        if !needle.is_empty() && "ada example".contains(&needle) {
+            return Ok(vec![
+                serde_json::from_value(json!({"id": "user-ada", "displayName": "Ada Example"}))
+                    .unwrap(),
+            ]);
+        }
+        Ok(Vec::new())
     }
 }
 pub(crate) fn engine_with(fake: &Arc<Fake>, config: SyncConfig) -> SyncEngine<Handle> {
