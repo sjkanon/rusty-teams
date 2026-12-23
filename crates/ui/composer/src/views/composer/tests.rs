@@ -2575,6 +2575,50 @@ two https://c.d"
     }
 
     #[gpui_kit::test]
+    fn picking_someone_who_is_not_in_the_chat_offers_to_add_them(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        let mut typist = typist(cx);
+        let composer = typist.composer.clone();
+        typist.act(|_, cx| {
+            let app = composer.read(cx).app.clone();
+            app.update(cx, |state, _| {
+                crate::demo::seed(&state.store);
+                state.directory.me = crate::data::me(&state.store);
+                state.sidebar.chats = ["demo-chat-mara", "demo-chat-release"]
+                    .iter()
+                    .filter_map(|id| state.store.chat(id).unwrap())
+                    .collect();
+            });
+            composer.update(cx, |composer, _| {
+                composer.conversation_id = Some("demo-chat-mara".into())
+            });
+        });
+        typist.type_text("ask @tobias");
+        typist.press("enter");
+        let text = typist.value();
+        assert!(
+            text.starts_with("ask Tobias") && text.ends_with(' '),
+            "a 1:1 chat gets the plain name: {text}"
+        );
+        assert!(typist.outgoing().mentions.is_empty());
+
+        typist.act(|_, cx| {
+            composer.update(cx, |composer, _| {
+                composer.conversation_id = Some("demo-chat-release".into())
+            })
+        });
+        typist.type_text("and @tobias");
+        let before = typist.value();
+        typist.press("enter");
+        let mut open = false;
+        typist.act(|window, cx| open = window.has_active_dialog(cx));
+        assert!(open, "a group offers to add them");
+        assert_eq!(typist.value(), before, "the typed text stays");
+        assert!(typist.outgoing().mentions.is_empty());
+    }
+
+    #[gpui_kit::test]
     fn the_mention_picker_offers_to_add_someone_to_a_group_chat(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt as _;
 
@@ -2620,7 +2664,8 @@ two https://c.d"
             input.update(cx, |state, cx| state.set_value("", window, cx))
         });
         open_in(&mut typist, "demo-chat-release", "@");
-        assert_eq!(popup(&mut typist), (6, true, Some(0)));
+        // Four members and Everyone; the fifth person of the demo is not in this chat.
+        assert_eq!(popup(&mut typist), (5, true, Some(0)));
         typist.act(|_, cx| {
             composer.update(cx, |composer, cx| {
                 composer.app.update(cx, |state, _| state.mode.demo = false)
@@ -2676,7 +2721,7 @@ two https://c.d"
             })
         });
         typist.type_text("@");
-        let mut people = crate::demo::mention_candidates("demo-chat-release", "");
+        let mut people = crate::demo::mention_candidates("demo-chat-release", "", None);
         people.extend(people.clone());
         let answer = |typist: &mut Typist<'_>| {
             let people = people.clone();
@@ -2730,6 +2775,53 @@ two https://c.d"
         assert!(open, "the answer can still arrive");
         typist.press("shift-enter");
         assert_eq!(typist.value(), "@ada\n", "a new line sends nothing");
+    }
+
+    #[gpui_kit::test]
+    fn deleting_back_to_bare_at_drops_channel_team_and_tag_candidates(cx: &mut TestAppContext) {
+        let mut typist = typist(cx);
+        let composer = typist.composer.clone();
+        typist.act(|_, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.conversation_id = Some("demo-channel-1-1".into());
+                composer.app.update(cx, |state, _| state.mode.demo = false);
+            })
+        });
+        typist.type_text("@t");
+        typist.act(|_, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.apply_candidates(
+                    "t",
+                    vec![
+                        teams_core::MentionCandidate::Channel {
+                            channel_id: "c1".into(),
+                            name: "General".into(),
+                        },
+                        teams_core::MentionCandidate::Team {
+                            team_id: "t1".into(),
+                            name: "Platform".into(),
+                        },
+                        teams_core::MentionCandidate::Tag {
+                            tag_id: "tag1".into(),
+                            name: "Triage".into(),
+                            member_count: Some(2),
+                        },
+                    ],
+                    false,
+                    cx,
+                )
+            })
+        });
+        typist.press("backspace");
+        let remaining = typist.cx.update(|cx| {
+            composer
+                .read(cx)
+                .popup
+                .as_ref()
+                .map(|popup| popup.candidates.clone())
+                .unwrap_or_default()
+        });
+        assert!(remaining.is_empty());
     }
 
     #[gpui_kit::test]
@@ -3571,6 +3663,60 @@ two https://c.d"
                 Some("Draft subject")
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_moves_between_thread_and_feed_without_losing_the_title(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::InputState;
+
+        use super::super::{EditPreview, Outgoing};
+
+        let (handle, composer) = demo_composer(cx);
+        cx.update_window(handle, |_, window, cx| {
+            let subject = cx.new(|cx| InputState::new(window, cx));
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("demo-channel", window, cx);
+                let draft = Outgoing {
+                    banner: None,
+                    draft: teams_core::Draft::plain("old body"),
+                    subject: None,
+                    mentions: Vec::new(),
+                    link_preview: None,
+                    reply: None,
+                    edit: Some(EditPreview {
+                        message_id: "m1".into(),
+                        excerpt: "old body".into(),
+                        scheduled: None,
+                        post: false,
+                    }),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    importance: Default::default(),
+                };
+                composer.begin_edit(draft, window, cx);
+                composer.edit_as_post(Some("Release plan"), window, cx);
+                assert!(!composer.is_editing_post(), "a thread has no subject field");
+
+                composer.set_post_layout(Some(subject.clone()), cx);
+                composer.set_post_subject("Draft subject", window, cx);
+                composer.edit_as_post(Some("Release plan"), window, cx);
+                let outgoing = composer.outgoing(cx).unwrap();
+                assert_eq!(outgoing.subject.as_deref(), Some("Release plan"));
+                assert!(outgoing.edit.unwrap().post);
+
+                composer.set_post_layout(None, cx);
+                let outgoing = composer.outgoing(cx).unwrap();
+                assert!(!outgoing.edit.unwrap().post, "the title stays as it is");
+
+                composer.set_post_layout(Some(subject), cx);
+                composer.cancel_edit(window, cx);
+                assert_eq!(
+                    composer.post_subject_text(cx).as_deref(),
+                    Some("Draft subject")
+                );
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
